@@ -1,0 +1,59 @@
+<div class="page-heading"><h1>Configuration</h1></div>
+@if (p.isAdmin()) {
+<account-management/>
+<section class="panel database-settings">
+  <div class="panel-heading"><h2>Database connection</h2><span class="pill">PostgreSQL</span></div>
+  @if (databaseLoading() && !settings()) {<div class="empty"><span class="spinner"></span></div>}
+  @if (settings()) {
+    <form (ngSubmit)="saveDatabase()" autocomplete="off">
+      <fieldset [disabled]="!!busy()" class="database-fields">
+        <div class="connection-tabs" aria-label="Connection type">
+          <button type="button" [class.current]="provider === 'cloud'" [attr.aria-pressed]="provider === 'cloud'" (click)="setProvider('cloud')">Cloud SQL</button>
+          <button type="button" [class.current]="provider === 'manual'" [attr.aria-pressed]="provider === 'manual'" (click)="setProvider('manual')">Manual connection</button>
+        </div>
+        @if (provider === 'cloud') {
+          <div class="database-grid cloud-fields">
+            <div><label for="cloud-project">Google Cloud project</label><div class="project-control"><input id="cloud-project" name="project" [(ngModel)]="project" (change)="changeProject()" autocomplete="off"/><button type="button" class="icon-button" [disabled]="cloudLoading()" aria-label="Refresh Cloud SQL lists" (click)="loadCloud()"><ui-icon name="refresh"/></button></div></div>
+            <div><label for="cloud-instance">Cloud SQL instance</label><ui-select inputId="cloud-instance" name="instance" aria-label="Cloud SQL instance" [ngModel]="instance" (ngModelChange)="changeInstance($event)" [options]="instanceOptions" [disabled]="cloudLoading()"/></div>
+          </div>
+          @if (cloudLoading()) {<div class="settings-loading" role="status"><span class="spinner"></span> Loading Cloud SQL lists…</div>}
+          @if (cloudError()) {<div class="settings-error" role="alert">{{cloudError()}} <button type="button" class="text-link" (click)="loadCloud()">Retry</button></div>}
+        }
+        <div class="database-grid">
+          <div><label for="database-name">Database</label>@if (provider === 'cloud') {<ui-select inputId="database-name" name="database" aria-label="Database" [(ngModel)]="database" [options]="databaseOptions" [disabled]="cloudLoading() || !instance || !cloud()"/>} @else {<input id="database-name" name="database" [(ngModel)]="database" required autocomplete="off"/>}</div>
+          <div><label for="database-user">User</label>@if (provider === 'cloud') {<ui-select inputId="database-user" name="user" aria-label="Database user" [(ngModel)]="user" [options]="userOptions" [disabled]="cloudLoading() || !instance || !cloud()"/>} @else {<input id="database-user" name="user" [(ngModel)]="user" required autocomplete="off"/>}</div>
+          <div><label for="database-host">Host or proxy address</label><input id="database-host" name="host" [(ngModel)]="host" required autocomplete="off" spellcheck="false"/></div>
+          <div><label for="database-port">Port</label><input id="database-port" name="port" type="number" [(ngModel)]="port" min="1" max="65535" required/></div>
+          <div class="database-password"><label for="database-password">Password</label><div class="password-control"><input id="database-password" name="password" [type]="showPassword ? 'text' : 'password'" [(ngModel)]="password" [placeholder]="keepsPassword() ? '••••••••' : 'Enter password'" autocomplete="new-password" spellcheck="false"/><button type="button" class="icon-button" [disabled]="!password" [attr.aria-label]="showPassword ? 'Hide password' : 'Show password'" [attr.aria-pressed]="showPassword" (click)="showPassword = !showPassword"><ui-icon [name]="showPassword ? 'eye-off' : 'eye'"/></button></div>@if (keepsPassword()) {<small class="password-hint">Leave blank to keep the saved password.</small>}</div>
+        </div>
+      </fieldset>
+      @if (databaseError()) {<div class="settings-error" role="alert">{{databaseError()}}</div>}
+      @if (notice()) {<div class="settings-notice" role="status"><ui-icon name="check"/>{{notice()}}</div>}
+      <div class="database-actions"><button type="button" class="button secondary" [disabled]="!valid() || !!busy() || cloudLoading()" (click)="testDatabase()">{{busy() === 'test' ? 'Testing…' : 'Test connection'}}</button><button type="submit" class="button primary" [disabled]="!valid() || !!busy() || cloudLoading() || !!p.active()">{{busy() === 'save' ? 'Saving…' : 'Save settings'}}</button></div>
+      @if (p.active()) {<p class="settings-hint">Settings can be saved when the active pipeline finishes.</p>}
+    </form>
+  } @else if (databaseError()) {<div class="settings-error" role="alert">{{databaseError()}} <button type="button" class="text-link" (click)="loadDatabase()">Retry</button></div>}
+</section>
+}
+@if (error()) {<div class="error-box"><ui-icon name="warning"/>{{error()}}</div><button class="button secondary" (click)="loadMetadata()">Retry</button>}
+@if (config(); as c) {
+  <section class="panel validation-settings"><div class="panel-heading"><h2>Validation rules</h2><span class="pill">{{enabledCount()}} enabled</span></div><div class="rule-grid">@for (rule of c.rules.global_rules | keyvalue; track rule.key) {<div class="rule-row"><ui-icon [name]="rule.value ? 'check' : 'close'" [class.green-text]="rule.value"/><span>{{rule.key.replaceAll('_', ' ') | titlecase}}</span><span class="rule-state" [class.enabled]="rule.value">{{rule.value ? 'Enabled' : 'Disabled'}}</span></div>}</div></section>
+  <section class="panel mapping-panel">
+    <div class="panel-heading"><h2>Source of truth mappings</h2><span class="count">{{c.mappings.length}}</span></div>
+    @if (mappingError()) {<div class="settings-error" role="alert">{{mappingError()}} <button class="text-link" type="button" (click)="loadMetadata()">Refresh mappings</button></div>}
+    @if (mappingNotice()) {<div class="settings-notice" role="status"><ui-icon name="check"/>{{mappingNotice()}}</div>}
+    <div class="mapping-grid">
+      @for (mapping of c.mappings; track mapping.name) {
+        <article class="mapping mapping-card" [attr.aria-label]="mapping.name">
+          <div class="mapping-file"><ui-icon name="code"/><span><strong>{{mapping.name}}</strong><small>{{p.size(mapping.bytes)}}</small></span>
+          <div class="mapping-actions">
+            <a class="icon-button" [href]="mappingDownload(mapping)" [attr.aria-label]="'Download ' + mapping.name" title="Download"><ui-icon name="download"/></a>
+            @if (p.isAdmin()) {<input #mappingUpload type="file" hidden accept=".json,application/json" [attr.aria-label]="'Replacement JSON for ' + mapping.name" (change)="replaceMapping(mapping, $event)" [disabled]="!!mappingBusy() || !!p.active()"/>
+            <button type="button" class="icon-button" [attr.aria-label]="(mappingBusy() === mapping.name ? 'Replacing ' : 'Replace ') + mapping.name" [title]="mappingBusy() === mapping.name ? 'Replacing…' : 'Replace'" [attr.aria-busy]="mappingBusy() === mapping.name" [disabled]="!!mappingBusy() || !!p.active()" (click)="mappingUpload.click()">@if (mappingBusy() === mapping.name) {<span class="spinner" aria-hidden="true"></span>} @else {<ui-icon name="upload"/>}</button>}
+          </div></div>
+        </article>
+      } @empty {<p class="subtext">No mapping files were found.</p>}
+    </div>
+    @if (p.active()) {<p class="settings-hint">Mappings can be replaced when the active pipeline finishes.</p>}
+  </section>
+}

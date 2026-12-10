@@ -1,0 +1,42 @@
+[
+  {
+    "ID": "0f29d414-8f83-47c6-9be7-a6f666fa8a21",
+    "asset_type": "Watch",
+    "source_name": "Phillips",
+    "data_source": "auction",
+    "sale_id": "NY080325",
+    "sale_date": "2023-08-03",
+    "location": "New York",
+    "sale_title": "Example sale",
+    "sale_url": "https://example.com",
+    "asset_number": "Lot 57A",
+    "asset_price": [
+      {
+        "pricing_type": "low_estimate",
+        "currency": "USD",
+        "effective_date": "2026-12-25",
+        "amount": 50000.0,
+        "amount_usd": 50000.1
+      }
+    ],
+    "description_block": "Full description of the lot",
+    "image_url": "https://example.com",
+    "asset_url": "https://example.com",
+    "brand": "Rolex",
+    "model": "Submariner Date",
+    "ref_no": "116610LN",
+    "year_manufactured": 2020,
+    "box": 1,
+    "papers": 1,
+    "case_material": "stainless steel",
+    "band_material": "stainless steel",
+    "dial_color": "black",
+    "karats": 18.0,
+    "gold_present": 1,
+    "gold_type": "yellow gold",
+    "diamonds": 0,
+    "diamonds_quantity": 12,
+    "case_size": "24 x 25",
+    "condition": "excellent"
+  }
+]

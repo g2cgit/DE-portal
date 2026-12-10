@@ -1,0 +1,393 @@
+"""NDJSON adapter for JSON -> SOT -> database loading -> database QA -> reports."""
+from __future__ import annotations
+
+import argparse
+import csv
+import hashlib
+import json
+import os
+import sys
+from collections import Counter
+from contextlib import contextmanager
+from dataclasses import replace
+from datetime import datetime, timezone
+from pathlib import Path
+
+PROTOCOL = sys.stdout
+
+
+def emit(kind, **data):
+    PROTOCOL.write(json.dumps({"type": kind, **data}, default=str, ensure_ascii=True) + "\n")
+    PROTOCOL.flush()
+
+
+class LogStream:
+    def __init__(self):
+        self.buffer = ""
+
+    def write(self, value):
+        self.buffer += value
+        while "\n" in self.buffer:
+            line, self.buffer = self.buffer.split("\n", 1)
+            if line.strip():
+                emit("log", message=line[:4000])
+        return len(value)
+
+    def flush(self):
+        if self.buffer.strip():
+            emit("log", message=self.buffer[:4000])
+        self.buffer = ""
+
+
+def stage(name, status, message=""):
+    emit("stage", name=name, status=status, message=message)
+
+
+def cell(value):
+    text = json.dumps(value, default=str, ensure_ascii=False) if isinstance(value, (dict, list)) else str(value if value is not None else "")
+    # CSV is opened in spreadsheets; prevent record text being interpreted as formulas.
+    return "'" + text if text.lstrip().startswith(("=", "+", "-", "@")) else text
+
+
+def write_csv(path, rows, fields):
+    with path.open("w", newline="", encoding="utf-8-sig") as handle:
+        writer = csv.DictWriter(handle, fieldnames=fields, extrasaction="ignore")
+        writer.writeheader()
+        for row in rows:
+            writer.writerow({key: cell(value) for key, value in row.items()})
+
+
+def finalize_reports(output, summary):
+    sys.path.insert(0, str(Path(__file__).resolve().parent))
+    from pipeline_reports import consolidate_reports
+    return consolidate_reports(output, summary)
+
+
+def selected_listing_rows(args):
+    selection = getattr(args, "listing_rows_file", None)
+    if not selection:
+        return None
+    if args.mode == "database" or args.limit:
+        raise ValueError("Individual listing selection requires a JSON source without a listing limit.")
+    rows = json.loads(Path(selection).read_text(encoding="utf-8"))
+    if (not isinstance(rows, list) or not rows or any(type(row) is not int or row < 1 for row in rows)
+            or len(set(rows)) != len(rows)):
+        raise ValueError("Selected listing row numbers must be unique positive integers.")
+    return set(rows)
+
+
+def filter_source(data_source, asset, limit, selected_rows=None):
+    from src.file_source import JsonTable, JsonDataSource, _table_info
+    tables = {}
+    remaining = limit
+    found = set()
+    source_offset = 0
+    for name, table in data_source.tables.items():
+        records = []
+        for index, record in enumerate(table.records, source_offset + 1):
+            if selected_rows is not None and index not in selected_rows:
+                continue
+            if asset == "all" or str(record.get("asset_type", asset)).lower() == asset:
+                records.append(record)
+                found.add(index)
+        source_offset += len(table.records)
+        if remaining is not None:
+            records = records[:remaining]
+            remaining -= len(records)
+        if records:
+            tables[name] = JsonTable(name, table.source_file, records)
+    if selected_rows is not None and found != selected_rows:
+        raise ValueError("A selected listing is missing or does not match the chosen asset type.")
+    if not tables:
+        raise ValueError("No records match the selected asset type. Choose another asset or All assets.")
+    return JsonDataSource(tables, {name: _table_info(t) for name, t in tables.items()})
+
+
+@contextmanager
+def loader_environment(config):
+    """Point existing loaders at the QA database, enabling writes only during loading."""
+    values = {"DB_HOST": config.host, "DB_PORT": str(config.port),
+              "DB_NAME": config.dbname, "DB_USER": config.user,
+              "DB_PASSWORD": config.password,
+              "PGOPTIONS": "-c default_transaction_read_only=off -c statement_timeout=120000"}
+    previous = {key: os.environ.get(key) for key in values}
+    os.environ.update(values)
+    try:
+        yield
+    finally:
+        for key, value in previous.items():
+            if value is None:
+                os.environ.pop(key, None)
+            else:
+                os.environ[key] = value
+
+
+def push_to_database(root, output, batch):
+    """Dispatch the exact selected source records, without QA normalization changes."""
+    stage("push", "RUNNING", "Pushing selected JSON records to the configured database")
+    try:
+        from src.database import load_config
+        from pushing_data_to_db.general_loader_script import run_loader
+
+        config = load_config(root)
+        with batch.path.open(encoding="utf-8-sig") as handle:
+            payload = json.load(handle)
+        original_records = payload if isinstance(payload, list) else [payload]
+        groups = {}
+        for record, index in zip(batch.records, batch.source_record_indices, strict=True):
+            asset = record["asset_type"].lower()
+            groups.setdefault(asset, []).append(original_records[index - 1])
+        if not groups:
+            raise ValueError("No selected records to push to the database.")
+        # Retain the loader input separately; the operator's original upload is immutable.
+        loader_inputs = output.parent / "push_input"
+        loader_inputs.mkdir(exist_ok=True)
+        with loader_environment(config):
+            for asset, records in groups.items():
+                path = loader_inputs / f"{asset}.json"
+                path.write_text(json.dumps(records, ensure_ascii=False), encoding="utf-8")
+                emit("log", message=f"general_loader_script: loading {len(records)} {asset} records")
+                exit_code = run_loader(asset, path)
+                if exit_code != 0:
+                    raise RuntimeError(f"The {asset} database loader failed (exit {exit_code}). "
+                                       "Some records may already be committed; inspect the loader logs before retrying.")
+        stage("push", "PASSED", f"{len(batch.records)} records processed; duplicate IDs retained by the loader; starting database QA")
+        return config
+    except Exception:
+        stage("push", "FAILED", "Database loading failed; inspect the execution logs for committed and failed records")
+        stage("qa", "SKIPPED", "Database loading did not complete successfully")
+        raise
+
+
+def sot_gate(args, root, output, input_path, started):
+    """Fail closed before any QA validator or database connection is started."""
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    from sot_checker.checker import check_sot_json
+    stage("sot", "RUNNING", "Checking the complete JSON against its SOT datatypes and rules")
+    report = check_sot_json(input_path, output / "sot_report.json", project=root,
+                            database_schema=getattr(args, "sot_schema", None))
+    rows = report["issues"]
+    from sot_checker.reporting import write_reports
+    write_reports(output, report)
+    if report["status"] in {"PASS", "WARNING"}:
+        warning_count = len(report.get("warnings", []))
+        next_stage = "database loading" if args.mode == "check" else "automated JSON QA"
+        stage("sot", "WARNING" if warning_count else "PASSED", f"{report['records']} records passed SOT validation; {warning_count} warnings; starting {next_stage}")
+        return report
+    stage("sot", "FAILED", f"{len(rows)} SOT findings; automated QA blocked")
+    stage("push" if args.mode == "check" else "connection", "SKIPPED", "SOT validation failed")
+    stage("qa", "SKIPPED", "SOT validation failed")
+    stage("reports", "RUNNING", "Writing SOT failure evidence")
+    counts = {"records": report["records"], "checks": report["checks"], "passed": 0, "failed": len(rows), "warnings": len(report.get("warnings", []))}
+    summary = {"status": "FAIL", "checks_executed": report["checks"], "validator_errors": []}
+    if args.mode == "input":
+        evidence = {"summary": summary, "issues": rows, "validators": [], "sot_report": {k: v for k, v in report.items() if k not in {"issues", "original_issues", "review_records"}},
+                    "review_records": report["review_records"]}
+    else:
+        evidence = {"rows": [{**row, "json_id": row["record_id"], "field": row["column_name"],
+                              "table": row["table_name"]} for row in rows], "queries": [],
+                    "sot_report": {k: v for k, v in report.items() if k not in {"issues", "original_issues", "review_records"}}}
+    (output / "evidence.json").write_text(json.dumps(evidence, indent=2, default=str), encoding="utf-8")
+    summary_row = {"run_id": args.run_id, "json_filename": input_path.name, "mode": args.mode, "asset_type": args.asset,
+                   "start_time": started, "end_time": datetime.now(timezone.utc).isoformat(), "status": "FAILED", **counts}
+    finalize_reports(output, summary_row)
+    stage("reports", "PASSED", "SOT report ready to preview and download")
+    emit("counts", records=report["records"])
+    emit("result", status="FAILED", counts=counts)
+    return False
+
+
+def run(args):
+    root = Path(args.project).resolve()
+    output = Path(args.output).resolve()
+    output.mkdir(parents=True, exist_ok=True)
+    sys.path.insert(0, str(root))
+    sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
+    os.chdir(root)
+    os.environ["QA_SOURCE_MODE"] = "READ_ONLY"
+    os.environ["PGCONNECT_TIMEOUT"] = "10"
+    os.environ["PGOPTIONS"] = "-c default_transaction_read_only=on -c statement_timeout=120000"
+    started = datetime.now(timezone.utc).isoformat()
+    input_path = Path(args.file).resolve() if args.file else None
+    stage("validation", "RUNNING", "Inspecting the selected source")
+    if args.mode == "load":
+        sys.path.insert(0, str(Path(__file__).resolve().parent))
+        from load_pipeline import run_load
+        return run_load(args, emit=emit, stage=stage, write_csv=write_csv,
+                        finalize_reports=finalize_reports, loader_environment=loader_environment)
+    from src.rule_loader import load_rules
+    rules = load_rules(root / "config" / "qa_rules.json")
+    digest = hashlib.sha256((root / "config" / "qa_rules.json").read_bytes()).hexdigest()
+    (output / "rules_snapshot.json").write_text(json.dumps(rules, indent=2), encoding="utf-8")
+    selected = ("artwork", "card", "watch", "jewelry", "jet", "memorabilia", "car", "gpu") if args.asset == "all" else (args.asset,)
+    records_total = 0
+    database_name = None
+    sot_report = None
+    listing_rows = selected_listing_rows(args)
+    if args.mode in {"input", "check"}:
+        if input_path is None:
+            raise ValueError("Select or upload a JSON file.")
+        stage("validation", "PASSED", "JSON source selected")
+        sot_report = sot_gate(args, root, output, input_path, started)
+        if not sot_report:
+            return
+    if args.mode == "input":
+        if input_path is None:
+            raise ValueError("Select or upload a JSON file.")
+        from src.file_source import load_json_file
+        source = filter_source(load_json_file(input_path), args.asset, args.limit, listing_rows)
+        records_total = sum(t.row_count for t in source.schema.values())
+        emit("counts", records=records_total)
+        stage("validation", "PASSED", f"{records_total} records selected")
+        stage("connection", "SKIPPED", "Input JSON QA runs locally")
+        stage("qa", "RUNNING", "Executing configured file validators")
+        from src.file_qa_engine import run_file_qa
+        from src.qa_engine import build_summary
+        execution = run_file_qa(source, rules)
+        summary = build_summary(execution, rules)
+        if execution.validator_errors or execution.checks_executed == 0:
+            summary["status"] = "FAIL"
+        rows = [issue.to_dict() for issue in execution.issues]
+        counts = {"records": records_total, "checks": summary["checks_executed"], "passed": summary["passed"], "failed": summary["failed"], "warnings": summary["warnings"]}
+        result = "FAILED" if summary["status"] in {"FAIL", "CRITICAL"} else "WARNING" if summary["status"] == "WARNING" else "PASSED"
+        for error in execution.validator_errors:
+            emit("log", message=f"Validator error: {error}")
+        stage("qa", result, f"{counts['checks']} checks; {counts['failed']} findings")
+        stage("reports", "RUNNING", "Writing findings, evidence and run summary")
+        fields = ["qa_run_id", "table_name", "record_id", "column_name", "rule_id", "rule_name", "category", "severity", "status", "actual_value", "expected_value", "message"]
+        write_csv(output / "qa_findings.csv", rows, fields)
+        from review_tools import file_check_records
+        evidence = {"summary": summary, "issues": rows, "validators": execution.validators_run, "rules_sha256": digest,
+                    "review_records": file_check_records(source, execution, rules)}
+    else:
+        from src.input_validator import InputBatch, load_and_validate_input_file
+        from src.db_pipeline import _normalize_check_cloud_record
+        from src.db_verifier import discover_cloud_records, verify_batches, FAILURE_STATUSES
+        from src.source_selection import select_balanced_asset_batches
+        from src.database import load_config, connect
+        batches = []
+        if args.mode == "check":
+            if input_path is None:
+                raise ValueError("Select or upload an expected JSON file.")
+            batch = load_and_validate_input_file(input_path, allowed_asset_types=set(selected), default_asset_type=None if args.asset == "all" else args.asset)
+            pairs = [(record, index) for record, index in zip(batch.records, batch.source_record_indices, strict=True)
+                     if listing_rows is None or index in listing_rows]
+            if listing_rows is not None and {index for _, index in pairs} != listing_rows:
+                raise ValueError("A selected listing is missing or does not match the chosen asset type.")
+            if args.limit:
+                pairs = pairs[:args.limit]
+            records = tuple(_normalize_check_cloud_record(record) for record, _ in pairs)
+            if not records:
+                raise ValueError("No matching asset records found in this file.")
+            batches = [replace(batch, records=records, source_record_indices=tuple(index for _, index in pairs),
+                               asset_type_counts=dict(Counter(r["asset_type"] for r in records)), source_available=True)]
+            records_total = len(records)
+            emit("counts", records=records_total)
+        stage("validation", "PASSED", f"{records_total} expected records" if batches else "Database discovery selected")
+        if args.mode == "check":
+            config = push_to_database(root, output, batches[0])
+            stage("qa", "RUNNING", "Connecting for read-only verification of the loaded records")
+        else:
+            stage("connection", "RUNNING", "Connecting to configured PostgreSQL database")
+            config = load_config(root)
+        conn = connect(config)
+        try:
+            conn.set_session(readonly=True, autocommit=False)
+            database_name = getattr(getattr(conn, "info", None), "dbname", None) or config.dbname
+            emit("database", name=database_name)
+            if args.mode == "database":
+                stage("connection", "PASSED", "Read-only database session established")
+            stage("qa", "RUNNING", "Discovering and checking stored records" if args.mode == "database" else "Comparing JSON fields with stored records")
+            if args.mode == "database":
+                replay = getattr(args, "selection_file", None)
+                if replay:
+                    discovered = json.loads(Path(replay).read_text(encoding="utf-8"))["records"]
+                else:
+                    discovered = discover_cloud_records(conn, selected, include_source=True) if args.balanced else discover_cloud_records(conn, selected)
+                if args.limit and not replay:
+                    discovered = discovered[:args.limit]
+                if not discovered:
+                    emit("counts", records=0)
+                    raise ValueError("No matching records were found in the database. No checks were performed.")
+                batch = InputBatch(path=Path("database_discovery.json"), records=tuple(discovered), asset_type_counts=dict(Counter(r["asset_type"] for r in discovered)), source_available=False, source_name="GOOGLE_CLOUD_SQL")
+                batches = select_balanced_asset_batches([batch]) if args.balanced and not replay else [batch]
+                records_total = sum(len(b.records) for b in batches)
+                (output / "selection.json").write_text(json.dumps({"records": [record for batch in batches for record in batch.records]}, default=str), encoding="utf-8")
+                emit("counts", records=records_total)
+            verification = verify_batches(conn, batches)
+            rows = verification.rows
+        finally:
+            conn.rollback()
+            conn.close()
+        failed = sum(r.get("status") in FAILURE_STATUSES for r in rows)
+        # An incomplete/unverified check must remain visible as a failure.
+        incomplete = sum(r.get("status") != "PASS" and r.get("status") not in FAILURE_STATUSES for r in rows)
+        result = "FAILED" if failed or incomplete or not rows else "PASSED"
+        counts = {"records": records_total, "checks": len(rows), "passed": sum(r.get("status") == "PASS" for r in rows), "failed": failed + incomplete, "warnings": sum(str(r.get("severity")).upper() == "WARNING" for r in rows)}
+        stage("qa", result, f"{len(rows)} checks; {counts['failed']} failed or unverified")
+        stage("reports", "RUNNING", "Writing database QA evidence and CSV reports")
+        fields = list(dict.fromkeys(["json_id", "asset_type", "table", "column", "field", "status", "severity", "expected_value", "actual_value", "message", "reason"] + [key for row in rows for key in row]))
+        write_csv(output / "database_qa.csv", rows, fields)
+        evidence = {"rows": rows, "queries": verification.queries, "records_found": verification.records_found, "missing_records": verification.missing_records, "source_json_available": args.mode == "check", "rules_sha256": digest}
+    if sot_report is not None:
+        counts["warnings"] += len(sot_report.get("warnings", []))
+        if counts["warnings"] and result == "PASSED":
+            result = "WARNING"
+        evidence["sot_report"] = {k: v for k, v in sot_report.items() if k not in {"issues", "original_issues", "review_records"}}
+    if database_name is not None:
+        evidence["database_name"] = database_name
+    (output / "evidence.json").write_text(json.dumps(evidence, indent=2, default=str), encoding="utf-8")
+    summary_row = {"run_id": args.run_id, "json_filename": input_path.name if input_path else "Database discovery", "mode": args.mode, "asset_type": args.asset, "start_time": started, "end_time": datetime.now(timezone.utc).isoformat(), "status": result, **counts}
+    if args.mode == "check":
+        summary_row["push_status"] = "PASSED"
+    if database_name is not None:
+        summary_row["database_name"] = database_name
+    finalize_reports(output, summary_row)
+    stage("reports", "PASSED", "Reports ready to preview and download")
+    emit("result", status=result, counts=counts)
+
+
+def main():
+    parser = argparse.ArgumentParser()
+    parser.add_argument("--project", required=True)
+    parser.add_argument("--output", required=True)
+    parser.add_argument("--run-id", required=True)
+    parser.add_argument("--mode", choices=("load", "input", "check", "database"), required=True)
+    parser.add_argument("--asset", choices=("all", "artwork", "watch", "jewelry", "card", "car", "jet", "memorabilia", "gpu"), default="all")
+    parser.add_argument("--file")
+    parser.add_argument("--limit", type=int)
+    parser.add_argument("--balanced", action="store_true")
+    parser.add_argument("--selection-file", help="Portal-owned snapshot for repeating the same database record selection")
+    parser.add_argument("--listing-rows-file", help="Portal-owned list of one-based source row numbers to load")
+    parser.add_argument("--sot-schema", help="Schema SQL for the SOT gate; defaults to sot_checker/SOT_Guidelines/barkr-unified-db-dev.sql")
+    args = parser.parse_args()
+    sys.stdout = sys.stderr = LogStream()
+    try:
+        if args.limit is not None and args.limit <= 0:
+            raise ValueError("Listing limit must be positive.")
+        if args.balanced and (args.mode != "database" or args.limit):
+            raise ValueError("Balanced sampling is available only for Database QA, without another limit.")
+        run(args)
+        sys.stdout.flush()
+        return 0
+    except Exception as exc:
+        sys.stdout.flush()
+        message = f"{type(exc).__name__}: {exc}"
+        if "connection refused" in message.lower():
+            message = "Database connection is not ready. Start the database or Cloud SQL proxy configured in the workspace-root .env, then retry.\n" + message
+        try:
+            output = Path(args.output).resolve()
+            output.mkdir(parents=True, exist_ok=True)
+            row = {"run_id": args.run_id, "mode": args.mode, "asset_type": args.asset, "status": "FAILED", "error_reason": message}
+            stage("reports", "RUNNING", "Writing execution failure report")
+            write_csv(output / "execution_failure.csv", [row], list(row))
+            finalize_reports(output, row)
+            stage("reports", "PASSED", "Failure report ready to preview and download")
+        except OSError:
+            pass
+        emit("error", message=message)
+        return 1
+
+
+if __name__ == "__main__":
+    raise SystemExit(main())

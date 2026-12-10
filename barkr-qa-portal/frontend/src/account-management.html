@@ -1,0 +1,20 @@
+<section class="panel account-management">
+  <div class="panel-heading"><h2>Users &amp; access</h2><span class="count">{{users().length}}</span></div>
+  <div class="table-scroll"><table class="account-table"><thead><tr><th>Username</th><th>Role</th><th>Access</th><th></th></tr></thead><tbody>
+    @for (user of users(); track user.username) {
+      <tr><td>{{user.username}}@if (user.username === p.user()?.username) {<small class="subtext">You</small>}</td><td><ui-select [aria-label]="'Role for ' + user.username" [ngModel]="user.role" (ngModelChange)="update(user, $event, user.enabled)" [options]="roles" [disabled]="busy() || user.username === p.user()?.username"/></td><td><span class="account-status" [class.disabled]="!user.enabled">{{user.enabled ? 'Enabled' : 'Disabled'}}</span></td><td><button type="button" class="button secondary small" [disabled]="busy() || user.username === p.user()?.username" (click)="update(user, user.role, !user.enabled)">{{user.enabled ? 'Disable' : 'Enable'}}</button></td></tr>
+    }
+  </tbody></table></div>
+  <form class="new-user-form" (ngSubmit)="create()">
+    <h3>Add user</h3>
+    <fieldset class="account-grid" [disabled]="busy()">
+      <div><label for="new-username">Username</label><input id="new-username" name="username" [(ngModel)]="username" required maxlength="64" autocomplete="off" autocapitalize="none" spellcheck="false"/></div>
+      <div><label for="new-user-password">Password</label><div class="password-control"><input id="new-user-password" name="password" [(ngModel)]="password" [type]="showPassword ? 'text' : 'password'" required minlength="12" autocomplete="new-password"/><button type="button" class="icon-button" [attr.aria-label]="showPassword ? 'Hide new user password' : 'Show new user password'" [attr.aria-pressed]="showPassword" (click)="showPassword = !showPassword"><ui-icon [name]="showPassword ? 'eye-off' : 'eye'"/></button></div><small class="login-hint">At least 12 characters.</small></div>
+      <div><label for="new-user-role">Role</label><ui-select inputId="new-user-role" name="role" aria-label="New user role" [(ngModel)]="role" [options]="roles"/></div>
+      <button type="submit" class="button secondary" [disabled]="busy() || !username.trim() || password.length < 12"><ui-icon name="plus"/>Add user</button>
+    </fieldset>
+    <p class="account-help">Admin: all workflows and settings. QA: SOT, JSON QA, database QA, and report review.</p>
+  </form>
+  @if (error()) {<div class="settings-error" role="alert">{{error()}}</div>}
+  @if (notice()) {<div class="settings-notice" role="status">{{notice()}}</div>}
+</section>

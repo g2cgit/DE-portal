@@ -1,0 +1,4 @@
+[
+  {"id": "98400d17-6635-4dd7-9874-df79128ad251", "asset_type": "Watch", "watch_name": "Sample watch", "price": 1200, "currency": "USD"},
+  {"id": "1100efc4-bca6-4b26-9380-7d564fd74dc1", "asset_type": "Watch", "watch_name": "Another sample watch", "price": 2400, "currency": "USD"}
+]

@@ -1,0 +1,4 @@
+[
+  {"id": "invalid-uuid", "asset_type": "Watch", "watch_name": "Sample watch", "price": 1200, "currency": "USD"},
+  {"id": "another-invalid-uuid", "asset_type": "Watch", "watch_name": "Sample watch", "price": 1200, "currency": "USD"}
+]

@@ -1,0 +1,83 @@
+<div class="qa-review">
+  <ng-template #linkedValue let-value let-numberText="numberText"><pre class="record-value">@for (part of linkedParts(value, numberText); track $index) {@if (part.href) {<a class="review-url" [href]="part.href" target="_blank" rel="noopener noreferrer" [attr.aria-label]="part.href + ' (opens in a new tab)'">{{part.text}}</a>} @else {{{part.text}}}}</pre></ng-template>
+  <div class="qa-review-content" role="region" aria-label="QA Review rows">
+  @if (run.parentRunId) {<div class="review-lineage">Attempt {{run.attempt || 2}} <span class="middot">·</span><a [routerLink]="['/runs', run.parentRunId]">Previous run: {{run.parentRunId}}</a></div>}
+  @if (loading()) {<div class="empty review-loading"><span class="spinner"></span><p>Loading rows…</p></div>}
+  @if (error()) {<div class="error-box" role="alert"><ui-icon name="warning"/><span>{{error()}}</span></div>}
+  @if (data(); as d) {
+    <div class="review-filter">
+      <span class="count">{{d.total}} rows</span>
+      <div class="search-field"><ui-icon name="search"/><input aria-label="Search QA rows" placeholder="Search records" [(ngModel)]="query" (ngModelChange)="scheduleSearch()" (keyup.enter)="search()"/></div>
+      <ui-select class="row-status-filter" aria-label="Filter row status" [(ngModel)]="statusFilter" (ngModelChange)="search()" [options]="statusOptions"/>
+      <div class="row-status-totals"><span class="red-text">{{d.failedRecords}} failed</span><span class="green-text">{{d.passedRecords}} passed</span></div>
+    </div>
+    @if (d.records.length) {
+      <div class="record-accordion">
+          @for (record of d.records; track record.id) {
+            <article class="record-item" [class.record-expanded]="expanded() === record.id">
+              <h3 class="record-heading"><button class="record-dropdown" [attr.aria-label]="'Row ' + (record.rowNumber || record.recordId) + (expanded() === record.id ? ', collapse' : ', expand')" [attr.aria-expanded]="expanded() === record.id" [attr.aria-controls]="'row-details-' + record.id" (click)="toggleRecord(record)">
+                <ui-icon class="record-caret" name="chevron"/>
+                <span class="record-row-label">Row {{record.rowNumber || '—'}}</span>
+                <span class="record-identity"><strong class="review-record">{{record.recordId}}</strong><small class="subtext">{{record.table}}</small></span>
+                <status-badge [status]="record.status"/>
+                <span class="row-column-counts"><span class="red-text">{{record.failedCount}} failed</span><span class="green-text">{{record.passedCount}} passed</span>@if (record.ignoredCount) {<span class="ignored-count">{{record.ignoredCount}} ignored</span>}</span>
+              </button></h3>
+            @if (expanded() === record.id) {
+              <div class="record-body" [id]="'row-details-' + record.id" role="region" [attr.aria-label]="'Row ' + (record.rowNumber || record.recordId) + ' columns'">
+                <div class="row-details-heading"><span>{{record.fields.length}} columns</span><label><input type="checkbox" [(ngModel)]="failedColumnsOnly"/> Failed only</label></div>
+                <div class="table-scroll full-row-scroll"><table class="full-row-table" [class.comparison-table]="run.mode === 'check'">
+                  <colgroup><col class="column-name"/><col class="column-status"/><col class="column-value"/>@if (run.mode === 'check') {<col class="column-database"/>}<col class="column-result"/></colgroup>
+                  <thead><tr><th>Column</th><th>Status</th><th>{{run.mode === 'database' ? 'Database value' : 'JSON value'}}</th>@if (run.mode === 'check') {<th>Database value</th>}<th>Reason</th></tr></thead>
+                  <tbody>
+                    @for (row of fieldsFor(record); track row.id) {
+                      <tr [id]="'qa-field-' + row.id" tabindex="-1" [class.field-highlighted]="highlighted() === row.id" [class.field-failed]="row.status === 'FAILED'" [class.field-passed]="row.status === 'PASSED'">
+                        <td class="full-row-column"><strong>{{row.sourceColumn || row.field}}</strong>@if (row.table && row.table !== record.table) {<small class="subtext">{{row.table}}</small>}</td>
+                        <td class="full-row-status"><status-badge [status]="row.status || 'NOT_CHECKED'"/></td>
+                        <td class="full-row-value">
+                          @if (editing() === row.id) {
+                            <div class="cell-editor">
+                              <div class="cell-editor-heading"><ui-select [aria-label]="'Correction type for ' + row.field + ' record ' + row.recordId" [ngModel]="input(row).type" (ngModelChange)="changeType(row, $event)" [disabled]="!!busy()" [options]="typeOptions"/></div>
+                              @if (input(row).type === 'boolean') {<ui-select [aria-label]="'Correction for ' + row.field + ' record ' + row.recordId" [ngModel]="input(row).text" (ngModelChange)="edit(row, $event)" [disabled]="!!busy()" [options]="booleanOptions"/>}
+                              @else if (input(row).type === 'null') {<span class="null-value">null</span>}
+                              @else {<textarea rows="3" [attr.aria-label]="'Correction for ' + row.field + ' record ' + row.recordId" [ngModel]="input(row).text" (ngModelChange)="edit(row, $event)" [disabled]="!!busy()" spellcheck="false"></textarea>}
+                              <div class="cell-editor-actions"><button class="icon-button" title="Cancel edit" [attr.aria-label]="'Cancel edit for ' + row.field" [disabled]="!!busy()" (click)="cancelEdit(row)"><ui-icon name="close"/></button><button class="icon-button" title="Apply edit" [attr.aria-label]="'Apply edit for ' + row.field" [disabled]="!!busy()" (click)="finishEdit(row)"><ui-icon name="check"/></button></div>
+                            </div>
+                          } @else {
+                            <div class="value-with-edit"><ng-container [ngTemplateOutlet]="linkedValue" [ngTemplateOutletContext]="{$implicit: run.mode === 'database' ? row.actualValue : previewValue(row), numberText: run.mode === 'database' ? undefined : numberText(row)}"/>@if (row.editable) {<button class="icon-button pencil-button" [disabled]="!!busy()" [attr.aria-label]="'Edit ' + row.field + ' record ' + row.recordId" title="Edit value" (click)="focusField(row, true)"><ui-icon name="edit"/></button>}</div>
+                          }
+                          @if (pending()[row.id]) {<small class="correction-state unsaved">Unsaved</small>}
+                          @else if (row.corrected) {<small class="correction-state">Saved</small>}
+                          @if (row.corrected || pending()[row.id]) {<small class="cell-original">Original: {{display(row.originalValue)}}</small>}
+                        </td>
+                        @if (run.mode === 'check') {<td class="full-row-value"><ng-container [ngTemplateOutlet]="linkedValue" [ngTemplateOutletContext]="{$implicit: row.actualValue}"/></td>}
+                        <td class="full-row-reason">
+                          @if (row.status === 'FAILED') {
+                            @let children = failedChildren(record, row);
+                            @if (children.length) {
+                              <div class="review-reason"><span>Contains a failed value:</span><div class="failed-field-links">@for (child of children; track child.id) {<button class="failed-field-link" [disabled]="!!busy()" [attr.aria-label]="'Go to ' + child.field + ' record ' + child.recordId" [attr.aria-controls]="'qa-field-' + child.id" (click)="focusField(child)">{{child.field}}</button>}</div></div>
+                            } @else {<p class="review-reason">{{row.reason}}</p>}
+                            @if (row.expectedValue !== null && row.expectedValue !== undefined) {
+                              @if (fullDisplay(row.expectedValue).length > 100) {<details class="expected-details"><summary>Expected value</summary><pre>{{fullDisplay(row.expectedValue)}}</pre></details>}
+                              @else {<span class="review-expected">Expected: {{fullDisplay(row.expectedValue)}}</span>}
+                            }
+                            @if (!row.editable && row.editReason) {<small class="review-uneditable">{{row.editReason}}</small>}
+                          }
+                          @if (row.checks.length > 1) {<details class="review-checks"><summary>{{row.checks.length}} checks</summary>@for (check of row.checks; track $index) {<p>{{check.rule}}: {{check.reason}}</p>}</details>}
+                        </td>
+                      </tr>
+                    }
+                  </tbody>
+                </table></div>
+              </div>
+            }
+            </article>
+          }
+      </div>
+    } @else if (!loading()) {<div class="review-empty">{{query || statusFilter !== 'all' ? 'No matching rows.' : 'No row results.'}}</div>}
+    @if (d.pages > 1) {<div class="pagination"><span>Page {{d.page}} / {{d.pages}}</span><div><button class="button secondary small" [disabled]="d.page <= 1 || loading() || busy()" (click)="load(d.page - 1)">Previous</button><button class="button secondary small" [disabled]="d.page >= d.pages || loading() || busy()" (click)="load(d.page + 1)">Next</button></div></div>}
+    @if (notice()) {<div class="review-notice" role="status"><ui-icon name="check"/>{{notice()}}</div>}
+    <div class="review-actions"><div>@if (d.hasSource) {<button class="button secondary" [disabled]="!dirty() || !!busy() || loading()" (click)="save()"><ui-icon name="check"/>{{busy() === 'save' ? 'Saving…' : 'Save corrections'}}@if (dirty()) {<span class="save-count">{{dirty()}}</span>}</button>}@if (d.version > 0) {<a class="button secondary" [href]="'/api/runs/' + run.id + '/corrected-file'"><ui-icon name="download"/> Corrected JSON</a>}</div><button class="button primary" [disabled]="!!busy() || loading() || dirty() > 0 || !!p.active() || !p.canRun(run.mode)" (click)="rerun()"><ui-icon name="play"/>{{busy() === 'rerun' ? 'Starting…' : 'Rerun QA'}}</button></div>
+    @if (d.history.length) {<details class="correction-history"><summary>Correction history</summary>@for (revision of d.history.slice().reverse(); track revision.version) {<div class="revision-entry"><strong>Revision {{revision.version}}</strong><time>{{revision.at | date:'MMM d, y, h:mm a'}}</time>@for (change of revision.changes; track $index) {<p><span>{{change.recordId}} / {{change.field}}</span><code>{{display(change.before)}}</code><span>to</span><code>{{display(change.after)}}</code></p>}</div>}</details>}
+  }
+  </div>
+</div>

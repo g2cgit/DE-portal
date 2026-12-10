@@ -1,0 +1,5 @@
+-r barkr-database-qa/requirements.txt
+-r sot_checker/requirements.txt
+-r pushing_data_to_db/requirements.txt
+openpyxl>=3.1,<4
+PyYAML>=6,<7

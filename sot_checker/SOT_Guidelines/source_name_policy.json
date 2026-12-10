@@ -1,0 +1,16 @@
+{
+  "description": "User-approved source lists by asset. These override the source_name options in the CSV guides; all other CSV/SQL rules still apply.",
+  "approved_sources": {
+    "artwork": ["Christie's", "Phillips", "Sotheby's", "Freeman's", "Bonhams"],
+    "jewelry": ["Christie's", "Phillips", "Sotheby's", "Freeman's", "Bonhams"],
+    "card": ["Fanatics_Collect", "Memory_Lane", "Mile_High", "Goldin", "Freemans"],
+    "car": ["Gooding_Co", "RM_Sothebys", "Mathewsons", "Mecum", "Bonhams_Cars", "Broad_Arrow"],
+    "memorabilia": ["Christie's", "Phillips", "Sotheby's", "Freeman's", "Bonhams", "RM_Sothebys", "Mecum", "Bonhams_Cars", "Fanatics_Collect", "Memory_Lane", "RR_Auction", "SCP_Auctions", "Goldin", "Gooding_Co", "Mathewsons", "Mile_High"],
+    "watch": ["Christie's", "Phillips", "Sotheby's", "Freeman's", "Bonhams"],
+    "jet": ["VREF", "Aircraft Bluebook", "Aircraft Post"]
+  },
+  "legacy_aliases": {
+    "Hindman": "Freeman's",
+    "Hindman/Freeman's": "Freeman's"
+  }
+}

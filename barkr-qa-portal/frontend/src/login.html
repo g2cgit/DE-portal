@@ -1,0 +1,23 @@
+<main class="login-page">
+  <section class="login-card" aria-labelledby="login-title">
+    <div class="login-brand"><img src="barkr-mark.svg" alt=""/><span>BARKR</span></div>
+    <h1 id="login-title">{{p.setupRequired() ? 'Create administrator' : 'Sign in'}}</h1>
+    <div class="login-divider"></div>
+    @if (p.authError()) {<div class="inline-error" role="alert">{{p.authError()}} <button type="button" class="text-link" (click)="p.loadSession()">Retry</button></div>}
+    <form (ngSubmit)="submit()">
+      <fieldset [disabled]="busy() || !!p.authError()">
+        @if (p.setupRequired()) {
+          <label for="setup-key">Setup key</label><input id="setup-key" name="setupToken" type="password" [(ngModel)]="setupToken" required autocomplete="off"/>
+          <p class="login-hint">Open <code>barkr-qa-portal/runtime/auth/setup-token.txt</code> on the portal computer and paste its key here.</p>
+        }
+        <label for="login-username">Username</label><input id="login-username" name="username" [(ngModel)]="username" required autocomplete="username" autocapitalize="none" spellcheck="false" maxlength="64"/>
+        <label for="login-password">Password</label>
+        <div class="password-control"><input id="login-password" name="password" [type]="showPassword ? 'text' : 'password'" [(ngModel)]="password" required [attr.minlength]="p.setupRequired() ? 12 : null" [attr.autocomplete]="p.setupRequired() ? 'new-password' : 'current-password'"/><button type="button" class="icon-button" [attr.aria-label]="showPassword ? 'Hide password' : 'Show password'" [attr.aria-pressed]="showPassword" (click)="showPassword = !showPassword"><ui-icon [name]="showPassword ? 'eye-off' : 'eye'"/></button></div>
+        @if (p.setupRequired()) {<small class="login-hint">At least 12 characters.</small><label for="confirm-password">Confirm password</label><input id="confirm-password" name="confirmation" type="password" [(ngModel)]="confirmation" required autocomplete="new-password"/>}
+      </fieldset>
+      @if (error()) {<div class="inline-error" role="alert">{{error()}}</div>}
+      @if (notice()) {<p class="login-hint" role="status">{{notice()}}</p>}
+      <button type="submit" class="button primary login-submit" [disabled]="busy() || !username.trim() || !password || !!p.authError()">{{busy() ? 'Please wait…' : p.setupRequired() ? 'Create administrator' : 'Sign in'}}<ui-icon name="chevron"/></button>
+    </form>
+  </section>
+</main>

@@ -1,0 +1,38 @@
+{
+  "source_workbooks": [
+    "Artwork.xlsx",
+    "Watch.xlsx",
+    "Jewelry (1).xlsx",
+    "card.xlsx",
+    "jet.xlsx",
+    "Memorabilia.xlsx"
+  ],
+  "process_workbooks": [
+    "ARTWORK PROCESS.xlsx",
+    "Watch (1).xlsx",
+    "Jewelry_process.xlsx",
+    "card process.xlsx",
+    "jet process.xlsx",
+    "Memorabili_process.xlsx",
+    "carprocess.xlsx",
+    "GPU.xlsx",
+    "GPU (1).xlsx"
+  ],
+  "updated_rule_files": [
+    "jewelry.json",
+    "watch.json",
+    "car.json",
+    "gpu.json"
+  ],
+  "asset_rule_files": [
+    "artwork.json",
+    "car.json",
+    "card.json",
+    "gpu.json",
+    "jet.json",
+    "jewelry.json",
+    "memorabilia.json",
+    "watch.json"
+  ],
+  "asset_count": 8
+}
